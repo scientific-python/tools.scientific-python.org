@@ -1,0 +1,154 @@
+<div class="nightly-register">
+<form id="nightly-lookup">
+  <label for="nightly-repo">GitHub repository</label>
+  <input id="nightly-repo" placeholder="numpy/numpy" required autocomplete="off" spellcheck="false">
+  <button id="nightly-go" class="sd-btn sd-btn-info">Look up</button>
+</form>
+<p id="nightly-lookup-error" role="alert"></p>
+
+<div id="nightly-details" hidden>
+  <label for="nightly-package">Package name</label>
+  <input id="nightly-package" autocomplete="off" spellcheck="false">
+  <small>As the channel spells it, for example <code>Cython</code> or <code>scikit_build_core</code>.</small>
+
+  <label for="nightly-workflow">Workflow that uploads</label>
+  <select id="nightly-workflow"></select>
+
+  <label for="nightly-branches">Branches that may upload</label>
+  <textarea id="nightly-branches" rows="3" spellcheck="false"></textarea>
+  <small>One regular expression per line. Each must match the whole branch name, without <code>^</code> or <code>$</code>.</small>
+
+  <label for="nightly-try">Try a branch name</label>
+  <input id="nightly-try" placeholder="optional" autocomplete="off" spellcheck="false">
+  <small id="nightly-try-result" aria-live="polite"></small>
+
+  <label for="nightly-environment">Deployment environment</label>
+  <input id="nightly-environment" placeholder="optional" autocomplete="off" spellcheck="false">
+  <small>If set, only jobs that run in this GitHub environment may upload.</small>
+
+  <p id="nightly-entry-error" role="alert"></p>
+  <div id="nightly-result">
+    <p><strong>Entry</strong></p>
+    <pre id="nightly-entry"></pre>
+    <button id="nightly-copy" type="button" class="sd-btn sd-btn-info">Copy</button>
+    <p>Paste it into
+    <a href="https://github.com/scientific-python/upload-nightly-action/edit/main/proxy/packages.json" target="_blank" rel="noopener">proxy/packages.json</a>
+    in alphabetical order, with a comma between entries but none after the last, and open a pull request.</p>
+  </div>
+</div>
+</div>
+
+<script type="module">
+const $ = (id) => document.getElementById(`nightly-${id}`);
+let repo;
+
+async function github(path) {
+  const response = await fetch(`https://api.github.com/repos/${path}`);
+  if (response.ok) return response.json();
+  if (response.headers.get("x-ratelimit-remaining") === "0") {
+    throw new Error("GitHub's limit of 60 lookups an hour is used up, try again later.");
+  }
+  throw Object.assign(new Error(`GitHub answered ${response.status} for ${path}.`), { status: response.status });
+}
+
+const escapeRegex = (text) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+// Must match how the Worker reads a pattern, in proxy/src/authorize.js
+const compile = (pattern) => new RegExp(`^(?:${pattern})$`);
+
+$("lookup").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("lookup-error").textContent = "";
+  $("details").hidden = true;
+  const name = $("repo").value.trim().replace(/^https:\/\/github\.com\//, "").replace(/(\.git)?\/?$/, "");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(name)) {
+    $("lookup-error").textContent = "Give the repository as owner/name.";
+    return;
+  }
+  $("go").disabled = true;
+  try {
+    const found = await github(name).catch((error) => {
+      throw error.status === 404 ? new Error(`There is no public repository ${name}.`) : error;
+    });
+    const files = await github(`${found.full_name}/contents/.github/workflows`).catch((error) => {
+      throw error.status === 404 ? new Error(`${found.full_name} has no workflows.`) : error;
+    });
+    const workflows = files.map((file) => file.name).filter((file) => /^[\w.-]+\.ya?ml$/.test(file));
+    if (workflows.length === 0) throw new Error(`${found.full_name} has no workflows.`);
+    repo = found;
+    // Leave the choice to the user unless a name gives it away
+    const likely = workflows.filter((file) => /nightly/i.test(file));
+    const options = workflows.map((file) => new Option(file, file));
+    $("workflow").replaceChildren(new Option("Choose a workflow", ""), ...options);
+    $("workflow").value = likely.length === 1 ? likely[0] : "";
+    $("package").value = repo.name;
+    $("branches").value = escapeRegex(repo.default_branch);
+    $("try").value = $("environment").value = "";
+    $("details").hidden = false;
+    update();
+  } catch (error) {
+    $("lookup-error").textContent = error.message;
+  } finally {
+    $("go").disabled = false;
+  }
+});
+
+function problem(name, workflow, branches) {
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) return "Give the package's name.";
+  if (!workflow) return "Choose the workflow that uploads.";
+  if (branches.length === 0) return "Give at least one branch.";
+  for (const pattern of branches) {
+    if (/^\^|^refs\/|\$$/.test(pattern) && !/\\\$$/.test(pattern)) return `${pattern}: leave out ^, $, and refs/heads/.`;
+    try {
+      compile(pattern);
+    } catch (error) {
+      return error.message;
+    }
+  }
+}
+
+function update() {
+  const name = $("package").value.trim();
+  const workflow = $("workflow").value;
+  const environment = $("environment").value.trim();
+  const branches = $("branches").value.split("\n").map((line) => line.trim()).filter(Boolean);
+  const error = problem(name, workflow, branches);
+  $("entry-error").textContent = error ?? "";
+  $("result").hidden = error !== undefined;
+  $("try-result").textContent = "";
+  $("copy").textContent = "Copy";
+
+  const branch = $("try").value.trim();
+  if (branch) {
+    try {
+      const allowed = branches.some((pattern) => compile(pattern).test(branch));
+      $("try-result").textContent = `${branch} ${allowed ? "may" : "may not"} upload.`;
+    } catch {
+      // The invalid pattern is already reported
+    }
+  }
+  if (error !== undefined) return;
+
+  const entry = {
+    repository: repo.full_name,
+    repository_id: repo.id,
+    repository_owner_id: repo.owner.id,
+    workflow: `.github/workflows/${workflow}`,
+  };
+  if (environment) entry.environment = environment;
+  // The Worker's default
+  if (branches.join("\n") !== "main") entry.branches = branches;
+  // Without the outer braces, to be pasted among the other entries
+  $("entry").textContent = JSON.stringify({ [name]: entry }, null, 2).split("\n").slice(1, -1).join("\n");
+}
+$("details").addEventListener("input", update);
+
+$("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("entry").textContent);
+    $("copy").textContent = "Copied";
+  } catch {
+    getSelection().selectAllChildren($("entry"));
+    $("copy").textContent = "Selected, copy it with the keyboard";
+  }
+});
+</script>
