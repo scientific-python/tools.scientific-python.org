@@ -38,13 +38,6 @@ Ensure that added changelog entries conform to certain rules.
 
 [[item]]
 type = 'card'
-header = '[reverse-dependency-testing](https://github.com/scientific-python/reverse-dependency-testing)'
-body = '''
-Query the conda-forge dependency tree and run test suites for packages that depend on your package.
-'''
-
-[[item]]
-type = 'card'
 header = '[sync-teams-action](https://github.com/scientific-python/sync-teams-action)'
 body = '''
 Manage teams and team membership for the Scientific Python GitHub organization.
