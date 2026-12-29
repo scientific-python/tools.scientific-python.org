@@ -13,6 +13,7 @@ type = 'card'
 header = '[upload-nightly-action](https://github.com/scientific-python/upload-nightly-action)'
 body = '''
 Uploads nightly builds to the [scientific-python conda channel](https://anaconda.org/scientific-python-nightly-wheels) as described in [SPEC4](https://scientific-python.org/specs/spec-0004/).
+Uploading without a token is experimental: [register a package](/nightly-wheels/).
 '''
 
 [[item]]
